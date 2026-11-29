@@ -28,6 +28,10 @@
 #     (CI_APP_ID / CI_APP_PRIVATE_KEY, con permisos «Self-hosted runners: Read» y «Actions: Read»; sin Actions: Read
 #     no ve la cola y manda a la Orin siempre que esté en línea) o si el repo tiene la variable CI_RUNNER=github. Úsala con `runs-on: ${{ needs.changes.outputs.runner }}` y llama a este workflow con
 #     `secrets: inherit`. `changes` y `ci-ok` corren en GitHub, para que el CI termine aunque la Orin se caiga.
+#   - Salida `pesado`: para los jobs tardados (más de ≈ 1.5 min: compilaciones, colcon, e2e). `orin` siempre que la
+#     Orin esté en línea, aunque tenga cola: esperar es gratis y un job tardado en GitHub cuesta muchos minutos.
+#     `ubuntu-latest` solo si está apagada o pausada, si falta el secret de la App o con CI_RUNNER=github. Úsala con
+#     `runs-on: ${{ needs.changes.outputs.pesado }}`. Los jobs rápidos siguen con `runner` o fijos en GitHub.
 #   - Modo solo Orin: con la variable CI_RUNNER=orin (de la org o del repo) TODO corre en la Orin, también `changes`,
 #     `ci-ok` y los jobs fijos en GitHub (`runs-on: ${{ vars.CI_RUNNER == 'orin' && 'orin' || 'ubuntu-latest' }}`).
 #     Es para cuando no hay minutos de GitHub en los repos privados; si la Orin está apagada, el CI espera en cola.
@@ -57,6 +61,9 @@ on:
       runner:
         description: "orin | ubuntu-latest"
         value: ${{ jobs.changes.outputs.runner }}
+      pesado:
+        description: "orin | ubuntu-latest: para jobs tardados, la Orin siempre que esté en línea"
+        value: ${{ jobs.changes.outputs.pesado }}
     secrets:
       CI_APP_ID:
         required: false
@@ -69,6 +76,7 @@ jobs:
     outputs:
       areas: ${{ steps.f.outputs.areas }}
       runner: ${{ steps.runner.outputs.runner }}
+      pesado: ${{ steps.runner.outputs.pesado }}
     env:
       HAS_APP: ${{ secrets.CI_APP_ID != '' && secrets.CI_APP_PRIVATE_KEY != '' }}
     steps:
@@ -144,11 +152,15 @@ jobs:
                   return json.load(r)
           def ts(s):
               return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+          pesado = "ubuntu-latest"  # jobs tardados: la Orin siempre que esté en línea (se decide abajo)
           def salida(runner, motivo):
-              with open(os.environ["GITHUB_OUTPUT"], "a") as f: f.write(f"runner={runner}\n")
-              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f: f.write(f"### Runner: `{runner}` ({motivo})\n")
-              print(f"Runner: {runner} ({motivo}); {calls} llamadas a la API"); sys.exit(0)
-          if forzado == "orin": salida("orin", "modo solo Orin (CI_RUNNER=orin)")
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f: f.write(f"runner={runner}\npesado={pesado}\n")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                  f.write(f"### Runner: `{runner}` ({motivo}); jobs tardados: `{pesado}`\n")
+              print(f"Runner: {runner} ({motivo}); tardados: {pesado}; {calls} llamadas a la API"); sys.exit(0)
+          if forzado == "orin":
+              pesado = "orin"
+              salida("orin", "modo solo Orin (CI_RUNNER=orin)")
           if not tok: salida("ubuntu-latest", "sin token de la App o CI_RUNNER=github")
           try:
               rs = [r for r in get(f"/orgs/{O}/actions/runners?per_page=100")["runners"]
@@ -156,6 +168,7 @@ jobs:
           except Exception as e:
               salida("ubuntu-latest", f"no se pudo consultar a GitHub ({e}; ¿falta Self-hosted runners: Read?)")
           if not rs: salida("ubuntu-latest", "la Orin no está en línea")
+          pesado = "orin"
           # --- cola de la Orin en toda la org ---
           try:
               repos, page = [], 1
